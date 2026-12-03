@@ -1,8 +1,11 @@
 """Rolling-origin hindcast of the D+1..D+6 forecasts on archived model runs, with no look-ahead.
 
-For every issue day I and lead N the calibration is fitted on the ``window`` days up to I-1 (the actual generation
-of day I-1 is published by PSE by the morning of day I) using the archived lead-N forecasts for those days, and then
-applied to the lead-N forecast for day I+N. :func:`as_of` first restricts the archived runs to those published by
+For every issue day I and lead N the calibration is fitted on the ``window`` days up to I-1 using the archived lead-N
+forecasts for those days, and then applied to the lead-N forecast for day I+N. PSE publishes the actual generation in
+near real time (about 40 minutes after each quarter-hour) and republishes corrected values later; the hindcast uses
+the values as finally published, so day I-1 is complete at the 08:40 UTC issue time but its real-time values may
+differ slightly. ``obs_lag=2`` ends the calibration window, the persistence and the climatology on day I-2 instead
+(the sensitivity run of ``cli.cmd_hindcast``). :func:`as_of` first restricts the archived runs to those published by
 the 08:40 UTC issue time; D+7 would need an eight-day archive and is not scored. Products evaluated:
 
     ecmwf / icon / gfs   one deterministic model, dressed with its own error distribution (k = 1)
@@ -10,7 +13,7 @@ the 08:40 UTC issue time; D+7 would need an eight-day archive and is not scored.
                          spread-dependent dressing, i.e. the same code path as the live 122-member ensemble
 
 Reference forecasts: persistence (same hour of day I-1) and a probabilistic climatology (the same hour of the
-30 days up to I-1).
+30 days up to I-1); both move back with ``obs_lag``.
 
 Usage:
     phys = load_physical(om, data_dir, grid, weights, start, end, temperature=False)  # national MW per model, lead
@@ -26,8 +29,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from res_forecast.calibration import K_MIN, crps_sample, dressing_samples, fit_mos, weighted_quantiles
-from res_forecast.config import HINDCAST_MODELS, HINDCAST_START, ISSUE_HOUR_UTC, LEADS, RUN_DELAY_H
+from res_forecast.calibration import (
+    K_MIN,
+    crps_sample,
+    dressing_samples,
+    fit_mos,
+    weighted_quantiles,
+)
+from res_forecast.config import (
+    HINDCAST_MODELS,
+    HINDCAST_START,
+    ISSUE_HOUR_UTC,
+    LEADS,
+    RUN_DELAY_H,
+)
 from res_forecast.history import load_previous_runs, split_columns
 from res_forecast.openmeteo import OpenMeteo
 from res_forecast.physical import is_daylight, physical_from_runs, solar_features
@@ -92,15 +107,16 @@ def _prepare(phys: dict[str, pd.DataFrame], actual: pd.DataFrame):
 
 
 def rolling_calibration(x: np.ndarray, y: np.ndarray, dayno: np.ndarray, tech: str, lead: int, window: int,
-                        issues, inflate: float = 1.0, feats: np.ndarray | None = None):
+                        issues, inflate: float = 1.0, feats: np.ndarray | None = None, obs_lag: int = 1):
     """Yield (issue, mos, test_rows, prediction) for consecutive issue days without look-ahead.
 
-    At issue day I the regression uses the ``window`` days I-window .. I-1, and the error distribution uses the
-    out-of-sample predictions this generator made earlier for those days (lead-``lead`` forecasts).
+    At issue day I the regression uses the ``window`` days ending on I-``obs_lag``, and the error distribution uses
+    the out-of-sample predictions this generator made earlier for those days (lead-``lead`` forecasts).
     """
     oos = np.full(len(x), np.nan)
     for issue in issues:
-        train = (dayno >= issue - window) & (dayno <= issue - 1)
+        last_obs = issue - obs_lag
+        train = (dayno >= last_obs - window + 1) & (dayno <= last_obs)
         try:
             mos = fit_mos(x[train], y[train], tech, feats=None if feats is None else feats[train],
                           oos=(oos[train], y[train]), oos_days=dayno[train], inflate=inflate)
@@ -135,14 +151,14 @@ def calibrations_at(phys: dict[str, pd.DataFrame], actual: pd.DataFrame, issue: 
 
 def run_hindcast(phys: dict[str, pd.DataFrame], actual: pd.DataFrame, window: int = 60, k_min: float = K_MIN,
                  inflate: float = 1.0, first_issue: date | None = None, last_issue: date | None = None, leads=LEADS,
-                 products=("single", "multi"), techs=TECHS) -> pd.DataFrame:
+                 products=("single", "multi"), techs=TECHS, obs_lag: int = 1) -> pd.DataFrame:
     """Hourly hindcast rows: product, tech, lead, ts, y, q10, q50, q90, crps, persistence, crps_clim, daylight."""
     idx, actual, phys, dayno = _prepare(phys, actual)
     hour = idx.hour.to_numpy()
     feats_pv = solar_features(idx)
     daylight = is_daylight(idx)
     first = day_number(first_issue or HINDCAST_START)
-    first = max(first, _day_numbers(actual.dropna(how="all").index[:1])[0] + window)
+    first = max(first, _day_numbers(actual.dropna(how="all").index[:1])[0] + window + obs_lag - 1)
     last = day_number(last_issue) if last_issue else int(dayno.max())
     rows = []
     d0 = dayno.min()
@@ -155,7 +171,7 @@ def run_hindcast(phys: dict[str, pd.DataFrame], actual: pd.DataFrame, window: in
             models = [m for m, f in phys.items() if f"{tech}|{lead}" in f.columns]
             fits = {m: {i: (mos, pred) for i, mos, _, pred in rolling_calibration(
                         phys[m][f"{tech}|{lead}"].to_numpy(), y_all, dayno, tech, lead, window,
-                        range(first - window, last + 1), inflate, feats)} for m in models}
+                        range(first - window, last + 1), inflate, feats, obs_lag)} for m in models}
             for issue in range(first, last + 1):
                 test = np.flatnonzero(dayno == issue + lead)
                 fitted = {m: fits[m][issue] for m in models if issue in fits[m]}
@@ -164,8 +180,9 @@ def run_hindcast(phys: dict[str, pd.DataFrame], actual: pd.DataFrame, window: in
                 y = y_all[test]
                 # references from the day x hour matrix of observations
                 hrs = hour[test]
-                persistence = Y[issue - 1 - d0, hrs] if issue - 1 - d0 >= 0 else np.full(len(test), np.nan)
-                clim_samples = Y[max(issue - CLIM_DAYS - d0, 0):issue - d0, :][:, hrs].T     # (n_test, <=30)
+                last_obs = issue - obs_lag - d0
+                persistence = Y[last_obs, hrs] if last_obs >= 0 else np.full(len(test), np.nan)
+                clim_samples = Y[max(last_obs - CLIM_DAYS + 1, 0):last_obs + 1, :][:, hrs].T     # (n_test, <=30)
                 cw = np.isfinite(clim_samples).astype(float)
                 with np.errstate(invalid="ignore", divide="ignore"):
                     crps_clim = crps_sample(np.nan_to_num(clim_samples), cw + 1e-12, np.nan_to_num(y))

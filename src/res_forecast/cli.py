@@ -2,9 +2,10 @@
 
 Usage:
     python -m res_forecast backfill               # one-off download of the history (resumable, respects API limits)
-    python -m res_forecast hindcast --tune        # tune on the first year, verify D+1..D+7 on the rest
+    python -m res_forecast hindcast --tune        # tune on the first year, verify D+1..D+6 on the rest
     python -m res_forecast climate                # ERA5 resource climatology (base tables in results/climate)
     python -m res_forecast update                 # daily run: live forecast, archive, website
+    python -m res_forecast verify-live --archive-dir <checkout of the forecast-archive branch>
     python -m res_forecast update --help
 
 Cached inputs live in ./data (override with --data-dir or RES_DATA_DIR), committed results in ./results,
@@ -26,17 +27,41 @@ import pandas as pd
 from res_forecast import plots
 from res_forecast.archive import COLS, live_verification, load_archive, save_forecast
 from res_forecast.calibration import K_MIN
-from res_forecast.climate import base_tables, daily_wind_curve, extend, load_base, pv_gain, save_base, summarize
-from res_forecast.config import (CLIMATE_START_YEAR, ERA5_HOURLY_YEARS, HINDCAST_MODELS, HINDCAST_START,
-                                  MULTI_MODEL_START, TEST_END, TEST_START, TZ)
+from res_forecast.climate import (
+    base_tables,
+    daily_wind_curve,
+    extend,
+    load_base,
+    pv_gain,
+    save_base,
+    summarize,
+)
+from res_forecast.config import (
+    CLIMATE_START_YEAR,
+    ERA5_HOURLY_YEARS,
+    HINDCAST_MODELS,
+    HINDCAST_START,
+    ISSUE_HOUR_UTC,
+    MULTI_MODEL_START,
+    TEST_END,
+    TEST_START,
+    TZ,
+)
 from res_forecast.forecast import Live, fetch_members, run_live
-from res_forecast.geo import build_grid, capacity_weights
-from res_forecast.hindcast import TECHS, as_of, calibrations_at, load_physical, run_hindcast
+from res_forecast.geo import build_grid, capacity_weights, load_capacity
+from res_forecast.hindcast import (
+    TECHS,
+    as_of,
+    calibrations_at,
+    load_physical,
+    run_hindcast,
+)
 from res_forecast.history import load_era5_daily, load_era5_hourly, load_previous_runs
 from res_forecast.openmeteo import OpenMeteo, RateLimiter
-from res_forecast.pse import fetch_generation
+from res_forecast.pse import feed_timing, fetch_generation, fetch_plan
 from res_forecast.site import build_payload, render
-from res_forecast.verify import evaluable, summarize as verify_summary
+from res_forecast.verify import evaluable, point_rows, rescaled
+from res_forecast.verify import summarize as verify_summary
 
 log = logging.getLogger("res_forecast")
 DEFAULT_PARAMS = {"pv": {"window": 60, "inflate": 1.0}, "wind": {"window": 60, "inflate": 1.0}, "k_min": K_MIN}
@@ -76,6 +101,49 @@ def _hindcast(phys, actual, params, **kw) -> pd.DataFrame:
     parts = [run_hindcast(phys, actual, window=params[t]["window"], inflate=params[t]["inflate"],
                           k_min=params["k_min"], techs=(t,), **kw) for t in TECHS]
     return pd.concat(parts, ignore_index=True)
+
+
+def capacity_totals() -> dict:
+    """National installed capacity (MW) of the capacity table (URE, June 2026, plus estimated rooftop PV)."""
+    cap = load_capacity()
+    return {"pv": float(cap["pv_mw"].sum()), "wind": float(cap["wind_mw"].sum())}
+
+
+def _issue_date(rows: pd.DataFrame) -> pd.Series:
+    return pd.to_datetime(rows["ts"]).dt.tz_convert("UTC").dt.normalize() - pd.to_timedelta(rows["lead"], unit="D")
+
+
+def plan_benchmark(test: pd.DataFrame, actual: pd.DataFrame, plan: pd.DataFrame, capacity: dict) -> pd.DataFrame:
+    """Day-ahead scores of the hindcast products and of PSE's plan (PKD) on the hours all of them cover.
+
+    Only hours of the local day after the issue day are kept: the plan of that day is published on the issue day
+    (after the 08:40 UTC issue time; ``published_after_issue_h``), later hours belong to the next day's plan.
+    """
+    d1 = test[test["lead"] == 1].copy()
+    ts = pd.to_datetime(d1["ts"])
+    target_local = (ts - pd.Timedelta(hours=1)).dt.tz_convert(TZ).dt.tz_localize(None).dt.normalize()
+    issue = _issue_date(d1).dt.tz_localize(None)
+    d1 = d1[(target_local - issue).dt.days.to_numpy() == 1]
+    parts = [d1]
+    for tech in TECHS:
+        b = d1[(d1["product"] == "multi") & (d1["tech"] == tech)]
+        hours = pd.DatetimeIndex(b["ts"])
+        parts += [point_rows(b, plan[tech].reindex(hours).to_numpy(), "pse_plan"),
+                  point_rows(b, rescaled(plan[tech], actual[tech]).reindex(hours).to_numpy(), "pse_plan_rescaled"),
+                  point_rows(b, b["persistence"].to_numpy(), "persistence")]
+    ev = evaluable(pd.concat(parts, ignore_index=True))
+    # common hours: every product has a forecast for the hour
+    n_products = ev.groupby("tech")["product"].nunique()
+    count = ev.groupby(["tech", "ts"])["product"].transform("nunique")
+    ev = ev[count.to_numpy() == ev["tech"].map(n_products).to_numpy()]
+    out = verify_summary(ev, by=("product", "tech"), capacity=capacity)
+    hours = pd.DatetimeIndex(ev["ts"].unique())
+    pub = plan["published_utc"].reindex(hours)
+    issue_time = (hours - pd.Timedelta(hours=1)).normalize() - pd.Timedelta(days=1) + pd.Timedelta(hours=ISSUE_HOUR_UTC)
+    after = float(((pub - issue_time).dt.total_seconds() / 3600).median())
+    out["published_after_issue_h"] = np.where(out["product"].str.startswith("pse_plan"), after, np.nan)
+    out.insert(0, "period", f"{ev['ts'].min():%Y-%m-%d}..{ev['ts'].max():%Y-%m-%d}")
+    return out
 
 
 def cmd_hindcast(args):
@@ -122,16 +190,28 @@ def cmd_hindcast(args):
     else:
         params = load_params(args.results_dir)
     log.info("parameters: %s", params)
+    capacity = capacity_totals()
     rows = _hindcast(phys, actual, params)
     rows.to_parquet(args.data_dir / "hindcast_rows.parquet")
-    issue = pd.to_datetime(rows["ts"]).dt.tz_convert("UTC").dt.normalize() - pd.to_timedelta(rows["lead"], unit="D")
-    test = rows[issue >= pd.Timestamp(split, tz="UTC")]
-    summary = verify_summary(test)
+    test = rows[_issue_date(rows) >= pd.Timestamp(split, tz="UTC")]
+    summary = verify_summary(test, capacity=capacity)
     ev = evaluable(test)
     summary.insert(0, "period", f"{ev['ts'].min():%Y-%m-%d}..{ev['ts'].max():%Y-%m-%d}")
     summary.to_csv(args.results_dir / "hindcast_summary.csv", index=False, float_format="%.3f")
+    # outside benchmark: PSE's day-ahead plan, published after the issue time
+    plan = fetch_plan(split - timedelta(days=20), args.test_end + timedelta(days=1), args.data_dir / "pse")
+    bench = plan_benchmark(test, actual, plan, capacity)
+    bench.to_csv(args.results_dir / "hindcast_benchmark_d1.csv", index=False, float_format="%.3f")
+    log.info("\n%s", bench[["product", "tech", "n_hours", "mae_mw", "nmae_pct", "nmae_cap_pct", "crps_mw",
+                             "bias_mw"]].round(1).to_string())
+    # sensitivity: calibration window, persistence and climatology ending on day I-2 instead of I-1
+    rows2 = _hindcast(phys, actual, params, products=("multi",), obs_lag=2)
+    test2 = rows2[_issue_date(rows2) >= pd.Timestamp(split, tz="UTC")]
+    lag = pd.concat([summary[summary["product"] == "multi"].drop(columns="period").assign(obs_lag=1),
+                     verify_summary(test2, capacity=capacity).assign(obs_lag=2)], ignore_index=True)
+    lag.to_csv(args.results_dir / "hindcast_obs_lag.csv", index=False, float_format="%.3f")
     by_month = verify_summary(test.assign(month=pd.to_datetime(test["ts"]).dt.strftime("%Y-%m")),
-                              by=("product", "tech", "lead", "month"))
+                              by=("product", "tech", "lead", "month"), capacity=capacity)
     by_month[by_month["lead"] == 1].to_csv(args.results_dir / "hindcast_d1_by_month.csv", index=False,
                                             float_format="%.3f")
     log.info("\n%s", summary[summary["lead"].isin([1, 3, 5, 7])][
@@ -142,6 +222,44 @@ def cmd_hindcast(args):
                        (actual.index < pd.Timestamp(args.test_end + timedelta(days=1), tz="UTC"))]
     start = w.rolling("10D").std().idxmax() - pd.Timedelta(days=10)
     plots.hindcast_example(rows, prod, start.normalize(), 10, args.img_dir / "hindcast_example.png")
+
+
+# -- live verification -----------------------------------------------------------------------------------------------
+
+def cmd_verify_live(args):
+    """Score the archived live forecasts (D+1) and the as-of hindcast of the same issue days on the same hours."""
+    capacity = capacity_totals()
+    params = load_params(args.results_dir)
+    issues = pd.to_datetime(load_archive(args.archive_dir)["issue_date"]).dt.date
+    first, last = issues.min(), issues.max()
+    span = timedelta(days=2 * max(params[t]["window"] for t in TECHS) + 20)
+    actual = fetch_generation(first - span, date.today(), args.data_dir / "pse")
+    _, live = live_verification(args.archive_dir, actual)
+    grid = build_grid()
+    phys = load_physical(None, args.data_dir, grid, capacity_weights(grid), first - span, last + timedelta(days=2),
+                         cached_only=True, temperature=False)
+    phys = {m: as_of(f) for m, f in phys.items()}
+    hc = _hindcast(phys, actual, params, first_issue=first, last_issue=last, products=("multi",), leads=[1])
+    hc = evaluable(hc)
+    hc = hc.assign(issue_date=_issue_date(hc).dt.strftime("%Y-%m-%d"))
+    both = live.merge(hc[["ts", "tech", "issue_date", "q10", "q50", "q90"]], on=["ts", "tech", "issue_date"])
+    rows = []
+    for name, lo, mid, hi in (("live ensemble", "p10", "p50", "p90"), ("hindcast, 3 models", "q10", "q50", "q90")):
+        for tech, g in both.groupby("tech"):
+            err = g[mid] - g["y"]
+            rows.append({"product": name, "tech": tech, "days": g["issue_date"].nunique(), "n_hours": len(g),
+                         "mean_obs_mw": g["y"].mean(), "mae_mw": err.abs().mean(),
+                         "nmae_pct": 100 * err.abs().mean() / g["y"].mean(),
+                         "nmae_cap_pct": 100 * err.abs().mean() / capacity[tech], "bias_mw": err.mean(),
+                         "coverage80_pct": 100 * ((g["y"] >= g[lo]) & (g["y"] <= g[hi])).mean(),
+                         "width80_mw": (g[hi] - g[lo]).mean()})
+    out = pd.DataFrame(rows)
+    out.insert(0, "period", f"{both['ts'].min():%Y-%m-%d}..{both['ts'].max():%Y-%m-%d}")
+    args.results_dir.mkdir(parents=True, exist_ok=True)
+    out.to_csv(args.results_dir / "live_verification.csv", index=False, float_format="%.3f")
+    timing = feed_timing(args.data_dir / "pse_timing")
+    (args.results_dir / "pse_timing.json").write_text(json.dumps(timing, indent=2))
+    log.info("\n%s\n%s", out.round(1).to_string(), timing)
 
 
 # -- climate ---------------------------------------------------------------------------------------------------------
@@ -172,7 +290,8 @@ def _write_climate(clim: dict, args):
     nat.round(2).to_csv(args.results_dir / "climate_national_monthly.csv", index_label="month")
     ytd = {k: v for k, v in clim["ytd"].items() if k != "series"}
     (args.results_dir / "climate_summary.json").write_text(json.dumps(
-        {"data_until": clim["data_until"], "ytd": ytd, "exceedance": clim["exceedance"], "maps": clim["maps"]},
+        {"data_until": clim["data_until"], "ytd": ytd, "exceedance": clim["exceedance"], "trend": clim["trend"],
+         "exceedance_detrended": clim["exceedance_detrended"], "maps": clim["maps"]},
         indent=2, default=float))
     plots.anomaly_maps(clim, args.img_dir / "climate_maps.png")
     plots.annual(clim, args.img_dir / "climate_annual.png")
@@ -312,7 +431,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="res-forecast", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("backfill", "hindcast", "climate", "update"):
+    for name in ("backfill", "hindcast", "climate", "update", "verify-live"):
         p = sub.add_parser(name)
         p.add_argument("--data-dir", type=Path, default=Path(os.environ.get("RES_DATA_DIR", "data")))
         p.add_argument("--results-dir", type=Path, default=Path("results"))
@@ -329,6 +448,9 @@ def main(argv=None):
             p.add_argument("--k-mins", type=float, nargs="+", default=[0.3, 0.5, 0.7, 1.0])
         if name == "climate":
             p.add_argument("--fetch", action="store_true", help="download missing ERA5 years (default: cache only)")
+        if name == "verify-live":
+            p.add_argument("--archive-dir", type=Path, default=Path("archive"),
+                           help="directory with forecasts/*.parquet (a checkout of the forecast-archive branch)")
         if name == "update":
             p.add_argument("--site-dir", type=Path, default=Path("site"))
             p.add_argument("--archive-dir", type=Path, default=Path("archive"))
@@ -347,7 +469,8 @@ def main(argv=None):
                         datefmt="%Y-%m-%d %H:%M:%S",
                         handlers=[logging.StreamHandler(), logging.FileHandler(args.data_dir / "run.log", encoding="utf-8")])
     np.seterr(all="ignore")
-    {"backfill": cmd_backfill, "hindcast": cmd_hindcast, "climate": cmd_climate, "update": cmd_update}[args.cmd](args)
+    {"backfill": cmd_backfill, "hindcast": cmd_hindcast, "climate": cmd_climate, "update": cmd_update,
+     "verify-live": cmd_verify_live}[args.cmd](args)
 
 
 if __name__ == "__main__":

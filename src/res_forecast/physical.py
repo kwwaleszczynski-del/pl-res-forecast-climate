@@ -13,8 +13,12 @@ import pandas as pd
 from res_forecast.config import HINDCAST_MODELS, WIND_HEIGHT, WIND_VARIABLE
 from res_forecast.history import split_columns
 from res_forecast.openmeteo import Ensemble
-from res_forecast.power import MONTHLY_TEMP_C, hourly_mean_wind_power, pv_power, solar_geometry
-
+from res_forecast.power import (
+    MONTHLY_TEMP_C,
+    hourly_mean_wind_power,
+    pv_power,
+    solar_geometry,
+)
 
 CENTROID = (52.1, 19.4)  # lat, lon of Poland's centre, used for the time features of the PV calibration
 

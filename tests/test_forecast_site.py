@@ -3,7 +3,12 @@ import json
 import numpy as np
 import pandas as pd
 
-from res_forecast.archive import day_ahead, live_verification, load_archive, save_forecast
+from res_forecast.archive import (
+    day_ahead,
+    live_verification,
+    load_archive,
+    save_forecast,
+)
 from res_forecast.calibration import fit_mos
 from res_forecast.forecast import lead_days, low_res_threshold, run_live
 from res_forecast.physical import solar_features
@@ -80,7 +85,7 @@ def test_payload_without_live_forecast_still_renders(tmp_path):
 
 
 def test_archive_replaces_same_day_and_verifies_day_ahead(tmp_path):
-    live, actual = _live()
+    live, _ = _live()
     save_forecast(tmp_path, live)
     save_forecast(tmp_path, live)
     a = load_archive(tmp_path)
@@ -90,7 +95,7 @@ def test_archive_replaces_same_day_and_verifies_day_ahead(tmp_path):
     local = (pd.to_datetime(d1["ts"], utc=True) - pd.Timedelta("1h")).dt.tz_convert("Europe/Warsaw")
     assert set(local.dt.date.astype(str)) == {"2025-06-11"}
     obs = pd.DataFrame({"pv": 5000.0, "wind": 3000.0}, index=pd.to_datetime(d1["ts"].unique(), utc=True))
-    table, series = live_verification(tmp_path, obs)
+    table, _ = live_verification(tmp_path, obs)
     assert set(table["tech"]) == {"pv", "wind"} and (table["days"] == 1).all()
 
 

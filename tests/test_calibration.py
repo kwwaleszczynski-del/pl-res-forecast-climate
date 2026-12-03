@@ -1,8 +1,14 @@
 import numpy as np
 import pytest
 
-from res_forecast.calibration import (N_RESID, crps_sample, dressed_quantiles, dressing_samples, fit_mos,
-                                      weighted_quantiles)
+from res_forecast.calibration import (
+    N_RESID,
+    crps_sample,
+    dressed_quantiles,
+    dressing_samples,
+    fit_mos,
+    weighted_quantiles,
+)
 
 rng = np.random.default_rng(1)
 

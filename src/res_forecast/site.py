@@ -55,7 +55,7 @@ def _times(idx: pd.DatetimeIndex) -> list[str]:
 def live_payload(live, actual: pd.DataFrame | None) -> dict:
     fan = {"times": _times(live.times)}
     for tech, df in live.fan.items():
-        fan[tech] = {f"p{int(round(c * 100)):02d}": df[c].to_numpy() for c in df.columns}
+        fan[tech] = {f"p{round(c * 100):02d}": df[c].to_numpy() for c in df.columns}
     out = {"issue": live.issue, "fan": fan, "daily": live.daily.to_dict("records"),
            "risk": live.risk.to_dict("records"), "risk_threshold_mw": live.risk_threshold_mw,
            "members": live.members}

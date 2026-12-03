@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from res_forecast.config import TZ
+from res_forecast.physical import is_daylight
 
 log = logging.getLogger(__name__)
 COLS = ["p05", "p10", "p25", "p50", "p75", "p90", "p95"]
@@ -67,13 +68,13 @@ def live_verification(archive_dir: Path, actual: pd.DataFrame) -> tuple[pd.DataF
     d1 = day_ahead(load_archive(archive_dir))
     if d1.empty:
         return pd.DataFrame(), pd.DataFrame()
-    d1 = d1.assign(ts=pd.to_datetime(d1["ts"], utc=True))
+    d1 = d1.assign(ts=pd.to_datetime(d1["ts"], utc=True).dt.as_unit("ns"))
     obs = actual.stack().rename("y").rename_axis(["ts", "tech"]).reset_index()
-    obs["ts"] = pd.to_datetime(obs["ts"], utc=True)
+    obs["ts"] = pd.to_datetime(obs["ts"], utc=True).dt.as_unit("ns")
     j = d1.merge(obs, on=["ts", "tech"], how="inner").dropna(subset=["y", "p50"])
     if j.empty:
         return pd.DataFrame(), pd.DataFrame()
-    j = j[(j["tech"] != "pv") | (j["p95"] > 0) | (j["y"] > 0)]
+    j = j[(j["tech"] != "pv") | is_daylight(pd.DatetimeIndex(j["ts"]))]  # the hindcast's daylight hours
     levels = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
 
     def metrics(g):

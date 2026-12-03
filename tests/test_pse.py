@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 import pandas as pd
 import pse_opendata as pse
 
-from res_forecast.pse import fetch_generation, to_frame, to_hourly
+from res_forecast.pse import fetch_generation, fetch_plan, to_frame, to_hourly
 
 
 def _raw(start_utc: str, n: int, pv=1.0, wind=2.0) -> pd.DataFrame:
@@ -61,3 +61,25 @@ def test_fetch_generation_cuts_the_month_at_the_end_date(tmp_path, monkeypatch):
     assert len(gen) == 24 and (gen["pv"] == 10.0).all() and (gen["wind"] == 20.0).all()
     assert gen.index[0] == pd.Timestamp("2025-05-31 23:00", tz="UTC")     # first hour of 1 June ends at 01:00 local
     assert (tmp_path / "api" / "his-wlk-cal" / "2025-06.parquet").exists()
+
+
+class PlanSession(FakeSession):
+    """pdgopkd records for 1-2 June 2025 (gen_wi = 30, gen_fv = 40), published at 15:30 UTC the day before."""
+
+    def __init__(self):
+        starts = pd.date_range(pd.Timestamp("2025-06-01", tz="Europe/Warsaw"), periods=2 * 96, freq="15min")
+        self.records = [{"dtime_utc": f"{(t + pd.Timedelta('15min')).tz_convert('UTC'):%Y-%m-%d %H:%M:%S}",
+                         "business_date": f"{t:%Y-%m-%d}", "gen_wi": 30.0, "gen_fv": 40.0,
+                         "publication_ts_utc": f"{t.normalize() - pd.Timedelta(days=1):%Y-%m-%d} 15:30:00"}
+                        for t in starts]
+
+
+def test_fetch_plan_is_hourly_with_publication_time(tmp_path, monkeypatch):
+    real = pse.Client
+    monkeypatch.setattr(pse, "Client", lambda **kw: real(session=PlanSession(), sleep=lambda s: None, min_interval=0,
+                                                         now=lambda: datetime(2025, 6, 3, 12, tzinfo=UTC), **kw))
+    plan = fetch_plan(date(2025, 6, 1), date(2025, 6, 2), tmp_path)
+    assert len(plan) == 48 and (plan["wind"] == 30.0).all() and (plan["pv"] == 40.0).all()
+    first = plan.iloc[0]
+    assert plan.index[0] == pd.Timestamp("2025-05-31 23:00", tz="UTC")
+    assert first["published_utc"] == pd.Timestamp("2025-05-31 15:30", tz="UTC")

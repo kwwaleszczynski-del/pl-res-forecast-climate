@@ -173,7 +173,7 @@ footer a { color: inherit; }
     </ul>
     <h3>Calibration</h3>
     <p>For every model and lead day a regression maps the physical output onto PSE generation. It is refitted every
-    day on the last 60 (solar) or 120 (wind) days that were already observed, so it absorbs the fleet's growth,
+    day on the last 60 (solar) or 90 (wind) days that were already observed, so it absorbs the fleet's growth,
     curtailment and model biases. Errors of earlier out-of-sample forecasts, grouped by output level, give the
     forecast distribution; each ensemble member is dressed with its model's errors, shrunk where the ensemble already
     spreads widely. Models are weighted by the inverse square of their recent error.</p>
@@ -181,10 +181,10 @@ footer a { color: inherit; }
     <p>A rolling-origin hindcast replays the method on archived deterministic runs of the same three models
     (Open-Meteo Previous Runs API) from 2024, with no look-ahead: each day only observations and model runs available
     at the 08:40 UTC issue time are used. The archive keeps, for each hour, the run started a whole number of days
-    earlier, so most hours of a D+N forecast come from a run of the day before the issue day: the hindcast is
-    conservative, and D+7 is not scored. Scores: MAE of the median, CRPS of the full distribution and the share of observations inside the 80 %
-    range. Archived ensemble members are not available, so the hindcast tests a three-member multi-model ensemble;
-    the live ensemble is verified from the archive of published forecasts as it grows.</p>
+    earlier, so most hours of a D+N forecast come from a run of the day before the issue day, and D+7 is not scored.
+    Scores: MAE of the median, CRPS of the full distribution and the share of observations inside the 80 % range.
+    Archived ensemble members are not available, so the hindcast tests a three-member ensemble of the deterministic
+    runs, not the 122-member ensemble shown here; that one is verified from the archive of published forecasts.</p>
     <h3>Resource climate</h3>
     <p>Daily ERA5 irradiance and 100 m wind on the same grid since 1991. Anomalies are relative to 1991&ndash;2020;
     national figures weight the grid by installed capacity, maps are voivodeship means. Annual yields use daily
@@ -368,7 +368,7 @@ function verification() {
   const H = D.hindcast || [];
   const meta = D.hindcast_meta || {};
   const sub = $("verif-sub");
-  sub.textContent = H.length ? `Rolling-origin hindcast on archived model runs, ${meta.period || ""}: the method replayed day by day with only the data available each morning. nMAE is relative to mean generation (daylight hours for solar); CRPS skill is relative to a 30-day climatology; the 80 % range should contain 80 % of the observations.` : "Hindcast results are not available.";
+  sub.textContent = H.length ? `Rolling-origin hindcast of a three-model ensemble of archived deterministic runs, ${meta.period || ""}: the method replayed day by day with only the data available each morning. nMAE is relative to mean generation (daylight hours for solar); CRPS skill is relative to a 30-day climatology; the 80 % range should contain 80 % of the observations.` : "Hindcast results are not available.";
   const RM = (D.recent_metrics || []).filter((r) => r.lead === 1 && r.product === (D.recent && D.recent.product));
   if (RM.length) {
     const g = (t) => RM.find((r) => r.tech === t) || {};

@@ -74,3 +74,17 @@ def test_as_of_uses_only_runs_published_by_the_issue_time():
         issue = idx.normalize() - pd.Timedelta(days=lead) + pd.Timedelta(hours=ISSUE_HOUR_UTC)
         assert (run_start + pd.Timedelta(hours=RUN_DELAY_H) <= issue).all()
         assert set(used[idx.hour < 2]) == {lead} and set(used[idx.hour >= 2]) == {lead + 1}
+
+
+def test_obs_lag_two_ignores_the_day_before_the_issue_day():
+    """With obs_lag=2 the observations of day I-1 must not change the forecast issued on day I."""
+    phys, y = synthetic()
+    issue = pd.Timestamp("2025-04-15", tz="UTC")
+    a = run_hindcast(phys, y, window=30, techs=("wind",), leads=[1], last_issue=issue.date(), obs_lag=2)
+    y2 = y.copy()
+    y2.loc[(y2.index > issue - pd.Timedelta(days=1)) & (y2.index <= issue), "wind"] *= 3   # day I-1 (hour-end labels)
+    b = run_hindcast(phys, y2, window=30, techs=("wind",), leads=[1], last_issue=issue.date(), obs_lag=2)
+    last = a["ts"] >= issue + pd.Timedelta(days=1)
+    np.testing.assert_allclose(a.loc[last, "q50"].to_numpy(), b.loc[last, "q50"].to_numpy())
+    c = run_hindcast(phys, y2, window=30, techs=("wind",), leads=[1], last_issue=issue.date(), obs_lag=1)
+    assert not np.allclose(a.loc[last, "q50"].to_numpy(), c.loc[c["ts"] >= issue + pd.Timedelta(days=1), "q50"])

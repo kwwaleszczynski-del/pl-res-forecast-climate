@@ -22,7 +22,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -61,8 +61,8 @@ class RateLimiter:
             self.entries = [tuple(e) for e in json.loads(ledger_path.read_text())]
 
     def _today_start(self, now: float) -> float:
-        d = datetime.fromtimestamp(now, tz=timezone.utc).date()
-        return datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()
+        d = datetime.fromtimestamp(now, tz=UTC).date()
+        return datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp()
 
     def wait_time(self, weight: float, now: float) -> float:
         wait = 0.0

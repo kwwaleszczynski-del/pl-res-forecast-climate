@@ -1,7 +1,13 @@
 import numpy as np
 import pandas as pd
 
-from res_forecast.geo import build_grid, capacity_weights, load_capacity, region_means, region_of
+from res_forecast.geo import (
+    build_grid,
+    capacity_weights,
+    load_capacity,
+    region_means,
+    region_of,
+)
 
 
 def test_cities_fall_in_the_right_voivodeship():

@@ -1,11 +1,18 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from res_forecast.openmeteo import BudgetExceeded, OpenMeteo, RateLimiter, _columns, _split_members, query_weight
+from res_forecast.openmeteo import (
+    BudgetExceeded,
+    OpenMeteo,
+    RateLimiter,
+    _columns,
+    _split_members,
+    query_weight,
+)
 
 
 def test_query_weight_matches_open_meteo_rule():
@@ -31,7 +38,7 @@ class FakeClock:
 
 
 def test_rate_limiter_waits_for_minute_window():
-    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=timezone.utc).timestamp())
+    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=UTC).timestamp())
     lim = RateLimiter(per_minute=100, per_hour=1000, per_day=5000, clock=clock, sleep=clock.sleep)
     lim.acquire(80)
     lim.acquire(15)
@@ -41,7 +48,7 @@ def test_rate_limiter_waits_for_minute_window():
 
 
 def test_rate_limiter_daily_budget_raises_when_wait_too_long():
-    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=timezone.utc).timestamp())
+    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=UTC).timestamp())
     lim = RateLimiter(per_minute=1e9, per_hour=1e9, per_day=100, clock=clock, sleep=clock.sleep, max_wait=3600)
     lim.acquire(90)
     with pytest.raises(BudgetExceeded):
@@ -49,7 +56,7 @@ def test_rate_limiter_daily_budget_raises_when_wait_too_long():
 
 
 def test_rate_limiter_persists_ledger(tmp_path):
-    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=timezone.utc).timestamp())
+    clock = FakeClock(datetime(2026, 1, 1, 12, tzinfo=UTC).timestamp())
     path = tmp_path / "ledger.json"
     RateLimiter(clock=clock, sleep=clock.sleep, ledger_path=path).acquire(42)
     again = RateLimiter(clock=clock, sleep=clock.sleep, ledger_path=path)

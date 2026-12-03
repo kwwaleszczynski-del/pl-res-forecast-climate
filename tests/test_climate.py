@@ -2,8 +2,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from res_forecast.climate import (annual_table, anomalies_pct, apply_daily_wind_curve, exceedance, load_base,
-                                  monthly, normals, save_base, year_to_date)
+from res_forecast.climate import (
+    annual_table,
+    anomalies_pct,
+    apply_daily_wind_curve,
+    detrended,
+    exceedance,
+    load_base,
+    monthly,
+    normals,
+    save_base,
+    trend,
+    year_to_date,
+)
 
 
 def _fields(start="1991-01-01", end="2021-12-31", n_points=3, seed=0):
@@ -83,3 +94,17 @@ def test_base_tables_round_trip(tmp_path):
     assert b["last_year"] == 2020
     pd.testing.assert_frame_equal(b["tables"]["ghi"], tables["ghi"], check_dtype=False, check_freq=False, atol=1e-4)
     assert list(b["gain"].columns) == [0, 1, 2]
+
+
+def test_trend_and_detrended_exceedance():
+    years = pd.Index(range(1991, 2026))
+    rng = np.random.default_rng(0)
+    v = pd.Series(1000 + 2.0 * (years - 1991) + rng.normal(0, 5, len(years)), index=years)
+    t = trend(v)
+    assert t["pct_per_decade"] == pytest.approx(100 * 20 / v.mean(), rel=0.1)
+    assert t["t"] > 5
+    d = detrended(v)
+    assert trend(d)["pct_per_decade"] == pytest.approx(0, abs=1e-9)
+    slope = t["pct_per_decade"] / 1000 * v.mean()                         # fitted MW per year
+    assert d.mean() == pytest.approx(v.mean() + slope * (2025 - years.to_numpy().mean()), rel=1e-9)
+    assert exceedance(d)["sd_pct"] < exceedance(v)["sd_pct"]

@@ -53,7 +53,7 @@ def fetch_members(om: OpenMeteo, grid: pd.DataFrame, weights: pd.DataFrame, stat
         t = om.ensemble(grid, "ecmwf_ifs025_ensemble_mean", ["temperature_2m"], forecast_days, n_members=1)
         temp = (t.times, t.values["temperature_2m"][:, 0, :])
         status["temperature (ECMWF ENS mean)"] = "ok"
-    except Exception as e:  # the PV model falls back to climatological temperature
+    except Exception as e:  # noqa: BLE001 - any failure: the PV model falls back to climatological temperature
         status["temperature (ECMWF ENS mean)"] = f"failed, climatology used ({type(e).__name__})"
     raw, axes = {}, []
     for model, spec in ENSEMBLE_MODELS.items():
@@ -64,12 +64,12 @@ def fetch_members(om: OpenMeteo, grid: pd.DataFrame, weights: pd.DataFrame, stat
         try:
             ens = om.ensemble(grid, model, variables, forecast_days, n_members=spec["members"])
             status[model] = f"ok, {ens.values[variables[0]].shape[1]} members"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - any failure: fall back to the deterministic run
             log.warning("ensemble %s failed: %s", model, e)
             try:
                 ens = om.forecast(grid, spec["det"], variables, forecast_days)
                 status[model] = f"ensemble failed ({type(e).__name__}), deterministic {spec['det']} used"
-            except Exception as e2:
+            except Exception as e2:  # noqa: BLE001 - any failure: leave the model out, the page says so
                 status[model] = f"failed ({type(e2).__name__})"
                 continue
         t_air = None
@@ -181,7 +181,7 @@ def _daily(times, leads, fan, cal_members, k_min) -> pd.DataFrame:
             entry = cal_members[tech].get(lead)
             if entry is None or len(hours) < 20:
                 continue
-            h, members, mos_list, w, _ = entry
+            _, members, mos_list, w, _ = entry
             ok = np.isfinite(members).all(axis=1)
             if not ok.any():
                 continue

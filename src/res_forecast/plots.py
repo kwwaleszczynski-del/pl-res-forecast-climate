@@ -10,15 +10,15 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.dates as mdates  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm  # noqa: E402
-from matplotlib.patches import Polygon  # noqa: E402
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.patches import Polygon
 
-from res_forecast.config import TZ  # noqa: E402
-from res_forecast.geo import load_geojson  # noqa: E402
+from res_forecast.config import TZ
+from res_forecast.geo import load_geojson
 
 COL = {"pv": "#eb6834", "wind": "#2a78d6", "ink": "#0b0b0b", "ink2": "#52514e", "muted": "#898781",
        "grid": "#e1e0d9", "axis": "#c3c2b7", "surface": "#fcfcfb", "neg": "#e34948", "pos": "#2a78d6", "mid": "#f0efec"}
@@ -75,7 +75,8 @@ def hindcast_skill(summary: pd.DataFrame, path: Path, products=("multi", "ecmwf_
             s = summary[(summary["tech"] == tech) & (summary["product"] == prod)].sort_values("lead")
             if s.empty:
                 continue
-            kw = dict(color=COL[tech], lw=2, ls=ls, marker="o", ms=4, label=f"{NAME[tech]}, {labels.get(prod, prod)}")
+            kw = {"color": COL[tech], "lw": 2, "ls": ls, "marker": "o", "ms": 4,
+                  "label": f"{NAME[tech]}, {labels.get(prod, prod)}"}
             axes[0].plot(s["lead"], s["nmae_pct"], **kw)
             axes[1].plot(s["lead"], s["crpss_vs_clim_pct"], **kw)
             axes[2].plot(s["lead"], s["coverage80_pct"], **kw)

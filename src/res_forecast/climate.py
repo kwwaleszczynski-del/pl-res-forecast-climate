@@ -143,9 +143,29 @@ def exceedance(values: pd.Series) -> dict:
     """P50 / P90 / P10 (exceeded in 50 / 90 / 10 % of years), empirical and from a normal fit."""
     v = values.dropna()
     mu, sd = v.mean(), v.std(ddof=1)
-    return {"n_years": int(len(v)), "mean": mu, "sd_pct": 100 * sd / mu,
+    return {"n_years": len(v), "mean": mu, "sd_pct": 100 * sd / mu,
             "p50": float(v.quantile(0.5)), "p90": float(v.quantile(0.1)), "p10": float(v.quantile(0.9)),
             "p90_normal": float(mu - 1.2816 * sd), "p90_over_p50_pct": float(100 * v.quantile(0.1) / v.quantile(0.5))}
+
+
+def trend(values: pd.Series) -> dict:
+    """Least-squares linear trend of annual values: % of the mean per decade, its standard error and the t ratio."""
+    v = values.dropna()
+    x = v.index.to_numpy(dtype=float)
+    slope, icept = np.polyfit(x, v.to_numpy(), 1)
+    resid = v.to_numpy() - (slope * x + icept)
+    se = np.sqrt((resid ** 2).sum() / (len(v) - 2) / ((x - x.mean()) ** 2).sum())
+    return {"pct_per_decade": float(1000 * slope / v.mean()), "se_pct_per_decade": float(1000 * se / v.mean()),
+            "t": float(slope / se)}
+
+
+def detrended(values: pd.Series, to_year: int | None = None) -> pd.Series:
+    """Annual values with the linear trend removed and shifted to the trend level of ``to_year`` (default: last)."""
+    v = values.dropna()
+    x = v.index.to_numpy(dtype=float)
+    slope, _ = np.polyfit(x, v.to_numpy(), 1)
+    to_year = v.index.max() if to_year is None else to_year
+    return v - slope * (x - to_year)
 
 
 def year_to_date(yields: pd.DataFrame, period=NORMAL_PERIOD) -> dict:
@@ -158,7 +178,7 @@ def year_to_date(yields: pd.DataFrame, period=NORMAL_PERIOD) -> dict:
     base = same.loc[(same.index >= period[0]) & (same.index <= period[1])].mean()
     cur = same.loc[year]
     rank = lambda col: int((same[col] > cur[col]).sum() + 1)  # 1 = best year
-    return {"year": int(year), "until": last.date().isoformat(), "n_years": int(len(same)),
+    return {"year": int(year), "until": last.date().isoformat(), "n_years": len(same),
             "pv_index_pct": float(100 * cur["pv_kwh_kwp"] / base["pv_kwh_kwp"]),
             "wind_index_pct": float(100 * cur["wind_cf"] / base["wind_cf"]),
             "pv_rank": rank("pv_kwh_kwp"), "wind_rank": rank("wind_cf"),
@@ -210,6 +230,9 @@ def summarize(tables: dict, grid: pd.DataFrame, weights: pd.DataFrame) -> dict:
     return {
         "national": national, "annual": annual, "ytd": ytd, "maps": maps,
         "exceedance": {"pv": exceedance(annual["pv_kwh_kwp"]), "wind": exceedance(annual["wind_flh"])},
+        "trend": {"pv": trend(annual["pv_kwh_kwp"]), "wind": trend(annual["wind_flh"])},
+        "exceedance_detrended": {"pv": exceedance(detrended(annual["pv_kwh_kwp"])),
+                                 "wind": exceedance(detrended(annual["wind_flh"]))},
         "data_until": tables["data_until"],
     }
 
